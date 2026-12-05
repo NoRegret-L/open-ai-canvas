@@ -114,6 +114,15 @@ $buildInfo = (& go version -m $backendOutput | Out-String)
 if ($buildInfo -notmatch "GOOS=windows" -or $buildInfo -notmatch "GOARCH=amd64" -or $buildInfo -notmatch "CGO_ENABLED=1") {
     throw "The backend binary does not report windows/amd64 with CGO_ENABLED=1."
 }
+$objdump = (Get-Command objdump -ErrorAction Stop).Source
+$runtimeDlls = @(& $objdump -p $backendOutput | Select-String "DLL Name:" | ForEach-Object {
+    ($_ -split ":", 2)[1].Trim().ToLowerInvariant()
+} | Where-Object {
+    $_ -in @("libgcc_s_seh-1.dll", "libwinpthread-1.dll", "libstdc++-6.dll", "libatomic-1.dll")
+})
+if ($runtimeDlls.Count -gt 0) {
+    throw "The backend still depends on MinGW runtime DLLs that are not bundled: $($runtimeDlls -join ', ')."
+}
 
 # Build Pi Agent dependencies on Windows so npm selects target-OS optional packages.
 $piSource = Join-Path $repoRoot "backend/agent-runtime/pi"
@@ -205,7 +214,8 @@ if (-not $ffmpegRoot) {
 }
 $ffmpegSource = Join-Path $ffmpegRoot.FullName "bin"
 $ffmpegDestination = Join-Path $bundleRoot "ffmpeg"
-New-Item -ItemType Directory -Force -Path $ffmpegDestination | Out-Null
+$licenseDestination = Join-Path $bundleRoot "licenses"
+New-Item -ItemType Directory -Force -Path $ffmpegDestination, $licenseDestination | Out-Null
 $ffmpegFiles = @(Get-ChildItem -LiteralPath $ffmpegSource -File | Where-Object {
     $_.Name -in @("ffmpeg.exe", "ffprobe.exe") -or $_.Extension -eq ".dll"
 })
@@ -217,6 +227,12 @@ foreach ($required in @("ffmpeg.exe", "ffprobe.exe")) {
 foreach ($file in $ffmpegFiles) {
     Copy-Item -LiteralPath $file.FullName -Destination $ffmpegDestination -Force
 }
+foreach ($noticeName in @("LICENSE.txt", "README.txt")) {
+    $noticePath = Join-Path $ffmpegRoot.FullName $noticeName
+    if (Test-Path -LiteralPath $noticePath -PathType Leaf) {
+        Copy-Item -LiteralPath $noticePath -Destination (Join-Path $bundleRoot "licenses/FFmpeg-$noticeName") -Force
+    }
+}
 
 # Include application files, launchers, and third-party license notices.
 Copy-RequiredFile (Join-Path $PSScriptRoot "Caddyfile") (Join-Path $bundleRoot "Caddyfile")
@@ -226,7 +242,7 @@ Copy-RequiredFile (Join-Path $PSScriptRoot "start.bat") (Join-Path $bundleRoot "
 Copy-RequiredFile (Join-Path $PSScriptRoot "stop.bat") (Join-Path $bundleRoot "stop.bat")
 Copy-RequiredFile (Join-Path $PSScriptRoot "README-Windows.md") (Join-Path $bundleRoot "README.md")
 Copy-RequiredFile (Join-Path $PSScriptRoot "THIRD-PARTY-NOTICES.md") (Join-Path $bundleRoot "THIRD-PARTY-NOTICES.md")
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot "licenses") -Destination (Join-Path $bundleRoot "licenses") -Recurse -Force
+Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot "licenses") -File | Copy-Item -Destination $licenseDestination -Force
 Copy-RequiredFile (Join-Path $repoRoot "LICENSE") (Join-Path $bundleRoot "LICENSE")
 Copy-RequiredFile (Join-Path $repoRoot "NOTICE") (Join-Path $bundleRoot "NOTICE")
 Copy-RequiredFile (Join-Path $repoRoot "VERSION") (Join-Path $bundleRoot "VERSION")
@@ -262,9 +278,11 @@ if ((& $nodeExe --version).Trim() -ne "v$($versions.node.version)") {
 if ((& $caddyExe version | Out-String) -notmatch [regex]::Escape("v$($versions.caddy.version)")) {
     throw "Bundled Caddy version validation failed."
 }
-if ((& $ffmpegExe -version | Select-Object -First 1 | Out-String) -notmatch [regex]::Escape($versions.ffmpeg.version)) {
+$ffmpegVersionOutput = & $ffmpegExe -version
+if (($ffmpegVersionOutput | Select-Object -First 1 | Out-String) -notmatch [regex]::Escape($versions.ffmpeg.version)) {
     throw "Bundled FFmpeg version validation failed."
 }
+$ffmpegVersionOutput | Set-Content -LiteralPath (Join-Path $licenseDestination "FFmpeg-build-info.txt") -Encoding UTF8
 & $ffprobeExe -version | Out-Null
 if ($LASTEXITCODE -ne 0) {
     throw "Bundled FFprobe failed to start."

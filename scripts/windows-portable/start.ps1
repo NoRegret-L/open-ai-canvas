@@ -8,6 +8,9 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 $bundleRoot = $PSScriptRoot
+if (-not [Environment]::Is64BitOperatingSystem) {
+    throw "Yingce portable requires 64-bit Windows."
+}
 if ([string]::IsNullOrWhiteSpace($DataDirectory)) {
     $DataDirectory = Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Yingce/data"
 }
@@ -126,6 +129,10 @@ $env:CANVAS_WEB_DIR = $webDirectory.Replace([char]92, [char]47)
 $env:CANVAS_INSPIRATION_DIR = $inspirationDirectory.Replace([char]92, [char]47)
 $env:CANVAS_LOG_DIR = $logsDirectory.Replace([char]92, [char]47)
 $env:PATH = "$nodeDirectory;$ffmpegDirectory;$env:PATH"
+
+foreach ($logName in @("backend.stdout.log", "backend.stderr.log", "caddy.stdout.log", "caddy.stderr.log")) {
+    Remove-Item -LiteralPath (Join-Path $logsDirectory $logName) -Force -ErrorAction SilentlyContinue
+}
 
 $backendProcess = $null
 $caddyProcess = $null
