@@ -187,7 +187,44 @@ try {
     if (-not $frontendReady) {
         Show-LogTail (Join-Path $logsDirectory "caddy.stderr.log")
         Show-LogTail (Join-Path $logsDirectory "caddy.stdout.log")
-        throw "The local web server did not become ready. Inspect $logsDirectory/caddy.stderr.log."
+
+        Write-Host "----- Local web listener diagnostics -----"
+        try {
+            $listeners = @(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction Stop)
+            if ($listeners.Count -eq 0) {
+                Write-Host "No TCP listener is bound to port 3000."
+            }
+            else {
+                $listeners | Select-Object LocalAddress, LocalPort, OwningProcess | Format-Table -AutoSize | Out-String | Write-Host
+            }
+        }
+        catch {
+            Write-Host "Could not inspect port 3000: $($_.Exception.Message)"
+        }
+
+        try {
+            $probe = Invoke-WebRequest -Uri "http://127.0.0.1:3000/" -UseBasicParsing -TimeoutSec 10
+            Write-Host "HTTP probe returned status $([int]$probe.StatusCode)."
+            Write-Host "Response preview: $($probe.Content.Substring(0, [Math]::Min(500, $probe.Content.Length)))"
+        }
+        catch {
+            Write-Host "HTTP probe failed: $($_.Exception.Message)"
+            if ($_.Exception.Response) {
+                try {
+                    Write-Host "HTTP response status: $([int]$_.Exception.Response.StatusCode)"
+                }
+                catch {
+                    Write-Host "The HTTP response did not expose a status code."
+                }
+            }
+        }
+
+        if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+            Write-Host "----- Direct curl probe -----"
+            & curl.exe --noproxy "*" --verbose --max-time 8 "http://127.0.0.1:3000/" 2>&1 | ForEach-Object { Write-Host $_ }
+        }
+
+        throw "The local web server did not become ready. Inspect the diagnostics and $logsDirectory/caddy.stderr.log."
     }
 
     [pscustomobject]@{
