@@ -1,0 +1,215 @@
+name: Windows portable package
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "web/**"
+      - "plugin-packages/**"
+      - "assets/**"
+      - "scripts/windows-portable/**"
+      - ".github/workflows/windows-portable.yml"
+      - "VERSION"
+  push:
+    branches: [main, "feat/**"]
+    tags: ["portable-v*"]
+    paths:
+      - "backend/**"
+      - "web/**"
+      - "plugin-packages/**"
+      - "assets/**"
+      - "scripts/windows-portable/**"
+      - ".github/workflows/windows-portable.yml"
+      - "VERSION"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-portable-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  frontend:
+    name: Build frontend and offline inspiration content
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      build_time: ${{ steps.meta.outputs.build_time }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read build metadata
+        id: meta
+        shell: bash
+        run: |
+          version="$(tr -d '[:space:]' < VERSION)"
+          test -n "$version"
+          build_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build_time=$build_time" >> "$GITHUB_OUTPUT"
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.9
+
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('web/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: bun install --frozen-lockfile --cache-dir ~/.bun/install/cache
+
+      - name: Build production frontend
+        working-directory: web
+        env:
+          CANVAS_PACKAGED_INSPIRATIONS: "1"
+          CANVAS_BUILD_VERSION: ${{ steps.meta.outputs.version }}
+          CANVAS_BUILD_COMMIT: ${{ github.sha }}
+          CANVAS_BUILD_TIME: ${{ steps.meta.outputs.build_time }}
+        run: |
+          bun run build
+          bun scripts/inspiration-content.mjs prepare --out dist/.canvas-inspirations/current --package dist/inspiration-content-v1.zip
+          test -s dist/index.html
+          test -s dist/.canvas-inspirations/current/inspirations/manifest.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-web-dist
+          path: web/dist/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+  payment-plugins:
+    name: Build Windows x64 payment plugin executables
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache: true
+          cache-dependency-path: backend/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+
+      - name: Build Windows x64 payment plugin packages
+        env:
+          PAYMENT_PLUGIN_GOOS: windows
+          PAYMENT_PLUGIN_GOARCH: amd64
+          PAYMENT_PLUGIN_CGO_ENABLED: "0"
+        shell: bash
+        run: |
+          sh plugin-packages/build-packages.sh --payments-only
+          sh plugin-packages/verify-payment-packages.sh --compare-build windows amd64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-payment-plugins
+          path: plugin-packages/official-payment-*.yingce-plugin
+          if-no-files-found: error
+          retention-days: 3
+
+  windows-package:
+    name: Build and smoke-test Windows x64 bundle
+    runs-on: windows-latest
+    needs: [frontend, payment-plugins]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache pinned portable dependencies
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/portable-downloads
+          key: portable-deps-windows-x64-${{ hashFiles('scripts/windows-portable/versions.json') }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache: true
+          cache-dependency-path: backend/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+          cache: npm
+          cache-dependency-path: backend/agent-runtime/pi/package-lock.json
+
+      - name: Install MinGW UCRT64 GCC for SQLite CGO
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc
+          cache: true
+
+      - name: Verify native Windows compiler
+        shell: pwsh
+        run: |
+          gcc --version
+          go version
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-web-dist
+          path: ${{ runner.temp }}/windows-artifacts/web
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-payment-plugins
+          path: ${{ runner.temp }}/windows-artifacts/payment-plugins
+
+      - name: Build, package and smoke-test
+        shell: pwsh
+        env:
+          BUILD_COMMIT: ${{ github.sha }}
+          BUILD_TIME: ${{ needs.frontend.outputs.build_time }}
+        run: |
+          & scripts/windows-portable/build.ps1 -WebDirectory "$env:RUNNER_TEMP/windows-artifacts/web" -PaymentPluginDirectory "$env:RUNNER_TEMP/windows-artifacts/payment-plugins" -OutputDirectory "$env:RUNNER_TEMP/windows-portable-output" -Commit "$env:BUILD_COMMIT" -BuildTime "$env:BUILD_TIME"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-portable-${{ needs.frontend.outputs.version }}
+          path: |
+            ${{ runner.temp }}/windows-portable-output/*.zip
+            ${{ runner.temp }}/windows-portable-output/*.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish Windows portable release
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/portable-v') }}
+    needs: [frontend, windows-package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-portable-${{ needs.frontend.outputs.version }}
+          path: dist
+
+      - name: Publish release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Yingce ${{ needs.frontend.outputs.version }} - Windows x64
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.zip
+            dist/*.sha256

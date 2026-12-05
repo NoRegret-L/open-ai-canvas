@@ -1,0 +1,190 @@
+param(
+    [switch]$NoBrowser,
+    [int]$TimeoutSeconds = 180,
+    [string]$DataDirectory = ""
+)
+
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
+
+$bundleRoot = $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($DataDirectory)) {
+    $DataDirectory = Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Yingce/data"
+}
+$DataDirectory = [System.IO.Path]::GetFullPath($DataDirectory)
+$logsDirectory = Join-Path $DataDirectory "logs"
+$runDirectory = Join-Path $DataDirectory "run"
+$pidFile = Join-Path $runDirectory "portable-processes.json"
+
+$backendExe = Join-Path $bundleRoot "yingce.exe"
+$caddyExe = Join-Path $bundleRoot "caddy.exe"
+$caddyFile = Join-Path $bundleRoot "Caddyfile"
+$webDirectory = Join-Path $bundleRoot "web"
+$inspirationDirectory = Join-Path $webDirectory ".canvas-inspirations/current"
+$nodeDirectory = Join-Path $bundleRoot "runtime/node"
+$piRuntimeDirectory = Join-Path $bundleRoot "runtime/pi"
+$pluginDirectory = Join-Path $bundleRoot "plugin-packages"
+$ffmpegDirectory = Join-Path $bundleRoot "ffmpeg"
+
+function Test-PortListening {
+    param([int]$Port)
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $client.Connect("127.0.0.1", $Port)
+        return $true
+    }
+    catch {
+        return $false
+    }
+    finally {
+        $client.Dispose()
+    }
+}
+
+function Test-HttpReady {
+    param([string]$Url)
+    try {
+        $response = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 3
+        return ($response.StatusCode -ge 200 -and $response.StatusCode -lt 300)
+    }
+    catch {
+        return $false
+    }
+}
+
+function Stop-ProcessTree {
+    param([int]$ProcessId)
+    if ($ProcessId -gt 0) {
+        & "$env:SystemRoot/System32/taskkill.exe" /PID $ProcessId /T /F 2>$null | Out-Null
+    }
+}
+
+$requiredFiles = @(
+    $backendExe,
+    $caddyExe,
+    $caddyFile,
+    (Join-Path $webDirectory "index.html"),
+    (Join-Path $nodeDirectory "node.exe"),
+    (Join-Path $piRuntimeDirectory "agent-runtime.mjs"),
+    (Join-Path $piRuntimeDirectory "node_modules"),
+    (Join-Path $pluginDirectory "official-payment-wechat-native.yingce-plugin"),
+    (Join-Path $ffmpegDirectory "ffmpeg.exe"),
+    (Join-Path $ffmpegDirectory "ffprobe.exe")
+)
+foreach ($required in $requiredFiles) {
+    if (-not (Test-Path -LiteralPath $required)) {
+        throw "Portable package is incomplete. Missing: $required"
+    }
+}
+if (-not (Test-Path -LiteralPath (Join-Path $inspirationDirectory "inspirations/manifest.json"))) {
+    throw "Offline inspiration content is missing from the portable package."
+}
+
+New-Item -ItemType Directory -Force -Path $logsDirectory, $runDirectory | Out-Null
+
+# Reuse a healthy instance when start.bat is clicked again.
+if (Test-Path -LiteralPath $pidFile) {
+    if ((Test-HttpReady "http://127.0.0.1:8080/api/health/ready") -and (Test-HttpReady "http://127.0.0.1:3000/")) {
+        Write-Host "Yingce is already running at http://127.0.0.1:3000"
+        if (-not $NoBrowser) {
+            Start-Process "http://127.0.0.1:3000"
+        }
+        return
+    }
+    & (Join-Path $bundleRoot "stop.ps1") -DataDirectory $DataDirectory
+}
+
+if (Test-PortListening 8080) {
+    throw "Port 8080 is already in use. Stop the other service before starting Yingce."
+}
+if (Test-PortListening 3000) {
+    throw "Port 3000 is already in use. Stop the other service before starting Yingce."
+}
+
+# All writable application data is outside the extracted program directory.
+$env:CANVAS_BACKEND_ADDR = "127.0.0.1:8080"
+$env:CANVAS_BACKEND_DATA_DIR = $DataDirectory
+$env:CANVAS_DATABASE_DRIVER = "sqlite"
+$env:CANVAS_AUTO_MIGRATE = "true"
+$env:DATABASE_URL = ""
+$env:REDIS_URL = ""
+$env:CANVAS_CORS_ORIGINS = "http://127.0.0.1:3000"
+$env:CANVAS_REGISTRATION_ENABLED = "false"
+$env:CANVAS_ALLOW_PRIVATE_UPSTREAMS = "false"
+$env:CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS = ""
+$env:ENABLE_PROVIDER_PLUGINS = "false"
+$env:CANVAS_LOG_LEVEL = "info"
+$env:CANVAS_LOG_FORMAT = "text"
+$env:CANVAS_SHUTDOWN_TIMEOUT = "2m"
+$env:GIN_MODE = "release"
+$env:YINGCE_AGENT_URL = ""
+$env:CANVAS_UPDATER_TOKEN = ""
+$env:CANVAS_PI_RUNTIME_DIR = $piRuntimeDirectory
+$env:CANVAS_OFFICIAL_PLUGIN_DIR = $pluginDirectory
+$env:CANVAS_FFMPEG_PATH = Join-Path $ffmpegDirectory "ffmpeg.exe"
+$env:CANVAS_WEB_DIR = $webDirectory.Replace([char]92, [char]47)
+$env:CANVAS_INSPIRATION_DIR = $inspirationDirectory.Replace([char]92, [char]47)
+$env:CANVAS_LOG_DIR = $logsDirectory.Replace([char]92, [char]47)
+$env:PATH = "$nodeDirectory;$ffmpegDirectory;$env:PATH"
+
+$backendProcess = $null
+$caddyProcess = $null
+try {
+    $backendProcess = Start-Process -FilePath $backendExe -WorkingDirectory $bundleRoot -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $logsDirectory "backend.stdout.log") -RedirectStandardError (Join-Path $logsDirectory "backend.stderr.log")
+
+    $backendReady = $false
+    for ($elapsed = 0; $elapsed -lt $TimeoutSeconds; $elapsed += 2) {
+        if ($backendProcess.HasExited) {
+            throw "Backend exited during startup. Inspect $logsDirectory/backend.stderr.log."
+        }
+        if (Test-HttpReady "http://127.0.0.1:8080/api/health/ready") {
+            $backendReady = $true
+            break
+        }
+        Start-Sleep -Seconds 2
+    }
+    if (-not $backendReady) {
+        throw "Backend did not become ready within $TimeoutSeconds seconds. Inspect logs in $logsDirectory."
+    }
+
+    $caddyArguments = 'run --config "' + $caddyFile + '" --adapter caddyfile'
+    $caddyProcess = Start-Process -FilePath $caddyExe -ArgumentList $caddyArguments -WorkingDirectory $bundleRoot -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $logsDirectory "caddy.stdout.log") -RedirectStandardError (Join-Path $logsDirectory "caddy.stderr.log")
+
+    $frontendReady = $false
+    for ($elapsed = 0; $elapsed -lt 30; $elapsed += 1) {
+        if ($caddyProcess.HasExited) {
+            throw "Caddy exited during startup. Inspect $logsDirectory/caddy.stderr.log."
+        }
+        if (Test-HttpReady "http://127.0.0.1:3000/") {
+            $frontendReady = $true
+            break
+        }
+        Start-Sleep -Seconds 1
+    }
+    if (-not $frontendReady) {
+        throw "The local web server did not become ready. Inspect $logsDirectory/caddy.stderr.log."
+    }
+
+    [pscustomobject]@{
+        backendPid = $backendProcess.Id
+        caddyPid = $caddyProcess.Id
+        bundleRoot = $bundleRoot
+    } | ConvertTo-Json | Set-Content -LiteralPath $pidFile -Encoding UTF8
+
+    Write-Host "Yingce is ready: http://127.0.0.1:3000"
+    Write-Host "Data: $DataDirectory"
+    Write-Host "Logs: $logsDirectory"
+    if (-not $NoBrowser) {
+        Start-Process "http://127.0.0.1:3000"
+    }
+}
+catch {
+    if ($caddyProcess) {
+        Stop-ProcessTree $caddyProcess.Id
+    }
+    if ($backendProcess) {
+        Stop-ProcessTree $backendProcess.Id
+    }
+    Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+    throw
+}

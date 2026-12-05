@@ -1,0 +1,58 @@
+{
+    admin off
+    auto_https off
+}
+
+127.0.0.1:3000 {
+    header Referrer-Policy "no-referrer"
+
+    # Preserve streaming for the known SSE and realtime endpoints.
+    route {
+        @stream path_regexp stream ^/api/(teams/[^/]+/workspace/)?(tasks/[^/]+/text-events|canvas-projects/[^/]+/realtime)$|^/api/agent/runs/[^/]+/events$|^/api/ai/system/[^/]+/(responses|chat/completions|models/[^/]+:streamGenerateContent)$
+        handle @stream {
+            reverse_proxy 127.0.0.1:8080 {
+                flush_interval -1
+            }
+        }
+
+        @api path /api /api/*
+        handle @api {
+            reverse_proxy 127.0.0.1:8080
+        }
+
+        @oauth path /oauth/linuxdo/callback
+        handle @oauth {
+            reverse_proxy 127.0.0.1:8080
+        }
+
+        @inspiration path_regexp inspiration ^/(inspirations|inspiration-thumbs)/.+$
+        handle @inspiration {
+            root * "{$CANVAS_INSPIRATION_DIR}"
+            header Cache-Control "no-cache, must-revalidate"
+            file_server
+        }
+
+        # Missing hashed chunks must return 404 rather than index.html.
+        @assets path_regexp assets ^/assets/.+$
+        handle @assets {
+            root * "{$CANVAS_WEB_DIR}"
+            header Cache-Control "public, max-age=31536000, immutable"
+            file_server
+        }
+
+        @spa-aliases path /assets /assets/ /canvas /canvas/ /welcome /welcome/ /inspirations /inspirations/
+        handle @spa-aliases {
+            root * "{$CANVAS_WEB_DIR}"
+            rewrite * /index.html
+            header Cache-Control "no-cache, must-revalidate"
+            file_server
+        }
+
+        handle {
+            root * "{$CANVAS_WEB_DIR}"
+            try_files {path} /index.html
+            header Cache-Control "no-cache, must-revalidate"
+            file_server
+        }
+    }
+}
