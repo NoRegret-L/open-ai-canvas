@@ -6,7 +6,7 @@
     "architecture": {
         "64bit": {
             "url": "https://github.com/NoRegret-L/open-ai-canvas/releases/download/portable-v1.9.0/Yingce-Windows-x64-v1.9.0.zip",
-            "hash": "f8b3cecb54380bd8532737d199709b9f433112201d665216485be617d0542571",
+            "hash": "fa02240061ef1e6d4f7791c0419728dc8649d98d6eca2fbfac4028593a6b892b",
             "extract_dir": "Yingce"
         }
     },
