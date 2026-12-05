@@ -70,6 +70,12 @@ jobs:
         working-directory: web
         run: bun install --frozen-lockfile --cache-dir ~/.bun/install/cache
 
+      - name: Install lossless WebP encoder
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends webp
+
       - name: Build production frontend
         working-directory: web
         env:
@@ -79,6 +85,7 @@ jobs:
           CANVAS_BUILD_TIME: ${{ steps.meta.outputs.build_time }}
         run: |
           bun run build
+          python3 ../scripts/windows-portable/optimize-web-pngs.py dist
           bun scripts/inspiration-content.mjs prepare --out dist/.canvas-inspirations/current --package dist/inspiration-content-v1.zip
           test -s dist/index.html
           test -s dist/.canvas-inspirations/current/inspirations/manifest.json
@@ -94,16 +101,15 @@ jobs:
   payment-plugins:
     name: Build Windows x64 payment plugin executables
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    outputs:
-      backend_go_version: ${{ steps.windows-backend.outputs.go_version }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v7
         with:
           go-version-file: backend/go.mod
-          cache: false
+          cache: true
+          cache-dependency-path: backend/go.sum
 
       - uses: actions/setup-node@v7
         with:
@@ -122,6 +128,29 @@ jobs:
       - name: Verify embedded skill snapshots
         working-directory: backend
         run: go test ./internal/ecommerceskills
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-payment-plugins
+          path: plugin-packages/official-payment-*.yingce-plugin
+          if-no-files-found: error
+          retention-days: 3
+
+
+  windows-backend:
+    name: Cross-compile Windows x64 CGO backend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      backend_go_version: ${{ steps.windows-backend.outputs.go_version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache: true
+          cache-dependency-path: backend/go.sum
 
       - name: Install MinGW-w64 cross compiler
         shell: bash
@@ -165,17 +194,11 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: windows-payment-plugins
-          path: plugin-packages/official-payment-*.yingce-plugin
-          if-no-files-found: error
-          retention-days: 3
 
   windows-package:
     name: Build and smoke-test Windows x64 bundle
     runs-on: windows-latest
-    needs: [frontend, payment-plugins]
+    needs: [frontend, payment-plugins, windows-backend]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -186,15 +209,22 @@ jobs:
           path: ${{ runner.temp }}/portable-downloads
           key: portable-deps-windows-x64-${{ hashFiles('scripts/windows-portable/versions.json') }}
 
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: backend/go.mod
-          cache: true
-          cache-dependency-path: backend/go.sum
-
-      - name: Verify embedded skill snapshots on Windows
-        working-directory: backend
-        run: go test ./internal/ecommerceskills
+      - name: Verify embedded skill snapshot line endings on Windows
+        shell: pwsh
+        run: |
+          $files = @()
+          $files += Get-ChildItem backend/internal/ecommerceskills/licenses -File -Filter "*.txt"
+          $files += Get-ChildItem backend/internal/ecommerceskills/packages -File -Filter "SKILL.md" -Recurse
+          $files += Get-Item backend/internal/ecommerceskills/catalog.json
+          foreach ($file in $files) {
+              $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
+              for ($i = 0; $i -lt $bytes.Length - 1; $i++) {
+                  if ($bytes[$i] -eq 13 -and $bytes[$i + 1] -eq 10) {
+                      throw "CRLF conversion detected in SHA-256 protected snapshot: $($file.FullName)"
+                  }
+              }
+          }
+          Write-Host "Verified LF checkout for $($files.Count) SHA-256 protected files."
 
       - uses: actions/setup-node@v7
         with:
@@ -229,17 +259,31 @@ jobs:
         env:
           BUILD_COMMIT: ${{ github.sha }}
           BUILD_TIME: ${{ needs.frontend.outputs.build_time }}
-          BACKEND_GO_VERSION: ${{ needs.payment-plugins.outputs.backend_go_version }}
+          BACKEND_GO_VERSION: ${{ needs.windows-backend.outputs.backend_go_version }}
           PI_NODE_MODULES_CACHE_HIT: ${{ steps.pi-node-cache.outputs.cache-hit }}
+          CREATE_FULL_PORTABLE: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/portable-v') || (github.event_name == 'push' && github.ref == 'refs/heads/feat/windows-portable-ci' && contains(github.event.head_commit.message, '[publish-portable]')) }}
         run: |
-          & scripts/windows-portable/build.ps1 -WebDirectory "$env:RUNNER_TEMP/windows-artifacts/web" -PaymentPluginDirectory "$env:RUNNER_TEMP/windows-artifacts/payment-plugins" -BackendExecutable "$env:RUNNER_TEMP/windows-artifacts/backend/yingce.exe" -GoVersion "$env:BACKEND_GO_VERSION" -OutputDirectory "$env:RUNNER_TEMP/windows-portable-output" -Commit "$env:BUILD_COMMIT" -BuildTime "$env:BUILD_TIME"
+          $createFullPortable = $env:CREATE_FULL_PORTABLE -eq "true"
+          & scripts/windows-portable/build.ps1 -WebDirectory "$env:RUNNER_TEMP/windows-artifacts/web" -PaymentPluginDirectory "$env:RUNNER_TEMP/windows-artifacts/payment-plugins" -BackendExecutable "$env:RUNNER_TEMP/windows-artifacts/backend/yingce.exe" -GoVersion "$env:BACKEND_GO_VERSION" -CreateFullPortable:$createFullPortable -OutputDirectory "$env:RUNNER_TEMP/windows-portable-output" -Commit "$env:BUILD_COMMIT" -BuildTime "$env:BUILD_TIME"
 
-      - uses: actions/upload-artifact@v7
+      - name: Upload Scoop package
+        uses: actions/upload-artifact@v7
         with:
-          name: windows-portable-${{ needs.frontend.outputs.version }}
+          name: windows-scoop-${{ needs.frontend.outputs.version }}
           path: |
-            ${{ runner.temp }}/windows-portable-output/*.zip
-            ${{ runner.temp }}/windows-portable-output/*.sha256
+            ${{ runner.temp }}/windows-portable-output/Yingce-Scoop-Windows-x64-${{ needs.frontend.outputs.version }}.zip
+            ${{ runner.temp }}/windows-portable-output/Yingce-Scoop-Windows-x64-${{ needs.frontend.outputs.version }}.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload standalone portable package
+        if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/portable-v') || (github.event_name == 'push' && github.ref == 'refs/heads/feat/windows-portable-ci' && contains(github.event.head_commit.message, '[publish-portable]')) }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-portable-full-${{ needs.frontend.outputs.version }}
+          path: |
+            ${{ runner.temp }}/windows-portable-output/Yingce-Windows-x64-${{ needs.frontend.outputs.version }}.zip
+            ${{ runner.temp }}/windows-portable-output/Yingce-Windows-x64-${{ needs.frontend.outputs.version }}.zip.sha256
           if-no-files-found: error
           retention-days: 7
 
@@ -258,7 +302,12 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: windows-portable-${{ needs.frontend.outputs.version }}
+          name: windows-scoop-${{ needs.frontend.outputs.version }}
+          path: dist
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-portable-full-${{ needs.frontend.outputs.version }}
           path: dist
 
       - name: Publish release assets

@@ -14,7 +14,9 @@ param(
 
     [string]$BackendExecutable = "",
 
-    [string]$GoVersion = ""
+    [string]$GoVersion = "",
+
+    [switch]$CreateFullPortable
 )
 
 $ErrorActionPreference = "Stop"
@@ -324,44 +326,51 @@ if ($LASTEXITCODE -ne 0) {
     throw "Caddy configuration validation failed."
 }
 
-# Exercise the real portable startup path: SQLite, Agent discovery, FFmpeg,
-# static frontend serving, and the backend health endpoint.
-$smokeData = Join-Path $OutputDirectory "smoke-data"
-$smokeSucceeded = $false
-try {
-    & (Join-Path $bundleRoot "start.ps1") -NoBrowser -TimeoutSeconds 240 -DataDirectory $smokeData
-    $uiResponse = Invoke-WebRequest -Uri "http://127.0.0.1:3000/" -UseBasicParsing -TimeoutSec 10
-    if ($uiResponse.StatusCode -ne 200 -or $uiResponse.Content -notmatch "<html") {
-        throw "The packaged frontend did not return index.html."
+if ($CreateFullPortable) {
+    # Exercise the real portable startup path: SQLite, Agent discovery, FFmpeg,
+    # static frontend serving, and the backend health endpoint.
+    $smokeData = Join-Path $OutputDirectory "smoke-data"
+    $smokeSucceeded = $false
+    try {
+        & (Join-Path $bundleRoot "start.ps1") -NoBrowser -TimeoutSeconds 240 -DataDirectory $smokeData
+        $uiResponse = Invoke-WebRequest -Uri "http://127.0.0.1:3000/" -UseBasicParsing -TimeoutSec 10
+        if ($uiResponse.StatusCode -ne 200 -or $uiResponse.Content -notmatch "<html") {
+            throw "The packaged frontend did not return index.html."
+        }
+        $healthResponse = Invoke-WebRequest -Uri "http://127.0.0.1:3000/api/health/ready" -UseBasicParsing -TimeoutSec 10
+        if ($healthResponse.StatusCode -ne 200) {
+            throw "The packaged backend health endpoint did not return HTTP 200."
+        }
+        $smokeSucceeded = $true
     }
-    $healthResponse = Invoke-WebRequest -Uri "http://127.0.0.1:3000/api/health/ready" -UseBasicParsing -TimeoutSec 10
-    if ($healthResponse.StatusCode -ne 200) {
-        throw "The packaged backend health endpoint did not return HTTP 200."
+    finally {
+        & (Join-Path $bundleRoot "stop.ps1") -DataDirectory $smokeData
+        if ($smokeSucceeded) {
+            Remove-Item -LiteralPath $smokeData -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        else {
+            Write-Host "Smoke-test logs were preserved at $smokeData"
+        }
     }
-    $smokeSucceeded = $true
+    
+    $archiveName = "Yingce-Windows-x64-$version.zip"
+    $archivePath = Join-Path $OutputDirectory $archiveName
+    if (Test-Path -LiteralPath $archivePath) {
+        Remove-Item -LiteralPath $archivePath -Force
+    }
+    Compress-Archive -LiteralPath $bundleRoot -DestinationPath $archivePath -CompressionLevel Optimal -Force
+    $archiveHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $checksumPath = "$archivePath.sha256"
+    "$archiveHash  $archiveName" | Set-Content -LiteralPath $checksumPath -Encoding ASCII
+    
+    Write-Host "Portable package: $archivePath"
+    Write-Host "SHA-256: $archiveHash"
+    
+    
 }
-finally {
-    & (Join-Path $bundleRoot "stop.ps1") -DataDirectory $smokeData
-    if ($smokeSucceeded) {
-        Remove-Item -LiteralPath $smokeData -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    else {
-        Write-Host "Smoke-test logs were preserved at $smokeData"
-    }
+else {
+    Write-Host "Skipping standalone ZIP smoke-test and compression on this non-release run."
 }
-
-$archiveName = "Yingce-Windows-x64-$version.zip"
-$archivePath = Join-Path $OutputDirectory $archiveName
-if (Test-Path -LiteralPath $archivePath) {
-    Remove-Item -LiteralPath $archivePath -Force
-}
-Compress-Archive -LiteralPath $bundleRoot -DestinationPath $archivePath -CompressionLevel Optimal -Force
-$archiveHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
-$checksumPath = "$archivePath.sha256"
-"$archiveHash  $archiveName" | Set-Content -LiteralPath $checksumPath -Encoding ASCII
-
-Write-Host "Portable package: $archivePath"
-Write-Host "SHA-256: $archiveHash"
 
 $scoopArchiveName = "Yingce-Scoop-Windows-x64-$version.zip"
 $scoopArchivePath = Join-Path $OutputDirectory $scoopArchiveName

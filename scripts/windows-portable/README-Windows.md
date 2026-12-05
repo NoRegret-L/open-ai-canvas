@@ -4,7 +4,7 @@ This package runs Yingce locally on 64-bit Windows. Docker, WSL, Go, Bun, and a 
 
 ## Install with Scoop
 
-After installing [Scoop](https://scoop.sh/), install Yingce directly from its manifest URL:
+After installing [Scoop](https://scoop.sh/), install Yingce directly from its manifest URL. Scoop installs the smaller application archive and automatically installs FFmpeg from the default Scoop Main bucket:
 
 ```powershell
 scoop install https://raw.githubusercontent.com/NoRegret-L/open-ai-canvas/feat/windows-portable-ci/bucket/yingce.json
