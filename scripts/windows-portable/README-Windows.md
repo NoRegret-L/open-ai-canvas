@@ -2,6 +2,23 @@
 
 This package runs Yingce locally on 64-bit Windows. Docker, WSL, Go, Bun, and a system-wide Node.js installation are not required.
 
+## Install with Scoop
+
+After installing [Scoop](https://scoop.sh/), install Yingce directly from its manifest URL:
+
+```powershell
+scoop install https://raw.githubusercontent.com/NoRegret-L/open-ai-canvas/feat/windows-portable-ci/bucket/yingce.json
+```
+
+Then use these commands:
+
+```powershell
+yingce          # Start Yingce and open the browser
+yingce-stop     # Stop Yingce
+scoop update yingce
+```
+
+No separate bucket repository is required. Scoop re-reads the manifest URL when updating. The manifest stops a running instance before an update or uninstall. User data remains under `%LOCALAPPDATA%/Yingce/data`, including after `scoop uninstall yingce`.
 ## Start
 
 1. Extract the ZIP to a writable folder.

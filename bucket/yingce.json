@@ -1,0 +1,50 @@
+{
+    "version": "1.9.0",
+    "description": "Local AI film and video creation workspace for Windows x64.",
+    "homepage": "https://github.com/NoRegret-L/open-ai-canvas",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/NoRegret-L/open-ai-canvas/releases/download/portable-v1.9.0/Yingce-Windows-x64-v1.9.0.zip",
+            "hash": "f8b3cecb54380bd8532737d199709b9f433112201d665216485be617d0542571",
+            "extract_dir": "Yingce"
+        }
+    },
+    "bin": [
+        [
+            "start.ps1",
+            "yingce"
+        ],
+        [
+            "stop.ps1",
+            "yingce-stop"
+        ]
+    ],
+    "shortcuts": [
+        [
+            "start.bat",
+            "影策"
+        ]
+    ],
+    "pre_uninstall": "if (Test-Path (Join-Path $dir 'stop.ps1')) { & (Join-Path $dir 'stop.ps1') }",
+    "notes": [
+        "Run 'yingce' to start and 'yingce-stop' to stop the local service.",
+        "User data and logs are stored under %LOCALAPPDATA%\\Yingce\\data and are kept after Scoop uninstall."
+    ],
+    "checkver": {
+        "github": "https://github.com/NoRegret-L/open-ai-canvas",
+        "regex": "portable-v([\\d.]+)"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/NoRegret-L/open-ai-canvas/releases/download/portable-v$version/Yingce-Windows-x64-v$version.zip",
+                "hash": {
+                    "url": "https://github.com/NoRegret-L/open-ai-canvas/releases/download/portable-v$version/Yingce-Windows-x64-v$version.zip.sha256",
+                    "regex": "^([a-fA-F0-9]{64})"
+                },
+                "extract_dir": "Yingce"
+            }
+        }
+    }
+}

@@ -1,0 +1,59 @@
+name: Scoop manifest validation
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "bucket/yingce.json"
+      - ".github/workflows/scoop-manifest.yml"
+  push:
+    branches: [main, "feat/**"]
+    paths:
+      - "bucket/yingce.json"
+      - ".github/workflows/scoop-manifest.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate Scoop manifest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Validate Scoop manifest contract
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import re
+          from pathlib import Path
+
+          path = Path("bucket/yingce.json")
+          manifest = json.loads(path.read_text(encoding="utf-8"))
+          version = manifest["version"]
+          assert re.fullmatch(r"\d+\.\d+\.\d+", version), version
+
+          package = manifest["architecture"]["64bit"]
+          release_base = f"https://github.com/NoRegret-L/open-ai-canvas/releases/download/portable-v{version}/"
+          expected_zip = release_base + f"Yingce-Windows-x64-v{version}.zip"
+          assert package["url"] == expected_zip, package["url"]
+          assert re.fullmatch(r"[a-fA-F0-9]{64}", package["hash"]), "Invalid SHA-256"
+          assert package["extract_dir"] == "Yingce"
+
+          assert manifest["bin"] == [["start.ps1", "yingce"], ["stop.ps1", "yingce-stop"]]
+          assert manifest["shortcuts"] == [["start.bat", "影策"]]
+          assert "stop.ps1" in manifest["pre_uninstall"]
+          assert manifest["checkver"]["github"] == "https://github.com/NoRegret-L/open-ai-canvas"
+
+          update = manifest["autoupdate"]["architecture"]["64bit"]
+          assert update["url"] == "https://github.com/NoRegret-L/open-ai-canvas/releases/download/portable-v$version/Yingce-Windows-x64-v$version.zip"
+          assert update["hash"]["url"] == update["url"] + ".sha256"
+          assert update["hash"]["regex"] == "^([a-fA-F0-9]{64})"
+
+          for target in ("start.ps1", "stop.ps1", "start.bat"):
+              assert (Path("scripts/windows-portable") / target).is_file(), target
+          print(f"Scoop manifest is valid for Yingce {version}.")
+          PY

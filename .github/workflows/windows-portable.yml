@@ -213,6 +213,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: feat/windows-portable-ci
+          fetch-depth: 1
+
       - uses: actions/download-artifact@v8
         with:
           name: windows-portable-${{ needs.frontend.outputs.version }}
@@ -228,3 +233,59 @@ jobs:
           files: |
             dist/*.zip
             dist/*.sha256
+
+      - name: Update Scoop manifest with the published checksum
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.frontend.outputs.version }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_VERSION#v}"
+          branch_version="$(tr -d '[:space:]' < VERSION)"
+          branch_version="${branch_version#v}"
+          if [[ "$branch_version" != "$version" ]]; then
+            echo "::warning::Skipping Scoop manifest update because branch VERSION=$branch_version differs from release version=$version."
+            exit 0
+          fi
+
+          archive="dist/Yingce-Windows-x64-v${version}.zip"
+          checksum="${archive}.sha256"
+          test -s "$archive"
+          test -s "$checksum"
+          actual_hash="$(sha256sum "$archive" | awk '{print $1}')"
+          declared_hash="$(awk 'NR == 1 {print $1}' "$checksum")"
+          if [[ "$actual_hash" != "$declared_hash" ]]; then
+            echo "::error::The release checksum file does not match the ZIP archive."
+            exit 1
+          fi
+
+          python3 - "$version" "$actual_hash" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          version, sha256 = sys.argv[1:]
+          manifest_path = pathlib.Path("bucket/yingce.json")
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          manifest["version"] = version
+          package = manifest["architecture"]["64bit"]
+          package["url"] = (
+              f"https://github.com/NoRegret-L/open-ai-canvas/releases/download/portable-v{version}/"
+              f"Yingce-Windows-x64-v{version}.zip"
+          )
+          package["hash"] = sha256
+          manifest_path.write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=4) + "\n",
+              encoding="utf-8",
+          )
+          PY
+          python3 -m json.tool bucket/yingce.json >/dev/null
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bucket/yingce.json
+          if git diff --cached --quiet; then
+            echo "Scoop manifest already matches this release."
+            exit 0
+          fi
+          git commit -m "chore(scoop): update manifest for v${version}"
+          git push origin HEAD:refs/heads/feat/windows-portable-ci
