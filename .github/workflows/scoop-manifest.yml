@@ -45,7 +45,7 @@ jobs:
 
           assert manifest["bin"] == [["start.ps1", "yingce"], ["stop.ps1", "yingce-stop"]]
           assert manifest["shortcuts"] == [["start.bat", "影策"]]
-          assert "stop.ps1" in manifest["pre_uninstall"]
+          assert "current" in manifest["pre_uninstall"] and "stop.ps1" in manifest["pre_uninstall"]
           assert manifest["checkver"]["github"] == "https://github.com/NoRegret-L/open-ai-canvas"
 
           update = manifest["autoupdate"]["architecture"]["64bit"]
