@@ -1,1 +1,6 @@
 *.sh text eol=lf
+
+# Embedded ecommerce skill snapshots are verified against raw-byte SHA-256 digests.
+backend/internal/ecommerceskills/catalog.json text eol=lf
+backend/internal/ecommerceskills/licenses/*.txt text eol=lf
+backend/internal/ecommerceskills/packages/*/SKILL.md text eol=lf
