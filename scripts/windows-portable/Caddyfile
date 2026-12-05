@@ -3,7 +3,10 @@
     auto_https off
 }
 
-127.0.0.1:3000 {
+# Explicit HTTP avoids implicit TLS on a non-standard local port.
+# Bind only to loopback; the desktop workbench must not be exposed to the LAN.
+http://127.0.0.1:3000 {
+    bind 127.0.0.1
     header Referrer-Policy "no-referrer"
 
     # Preserve streaming for the known SSE and realtime endpoints.
