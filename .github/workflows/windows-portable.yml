@@ -11,6 +11,7 @@ on:
       - "assets/**"
       - "scripts/windows-portable/**"
       - ".github/workflows/windows-portable.yml"
+      - ".gitattributes"
       - "VERSION"
   push:
     branches: [main, "feat/**"]
@@ -22,6 +23,7 @@ on:
       - "assets/**"
       - "scripts/windows-portable/**"
       - ".github/workflows/windows-portable.yml"
+      - ".gitattributes"
       - "VERSION"
 
 permissions:
@@ -142,6 +144,10 @@ jobs:
           go-version-file: backend/go.mod
           cache: true
           cache-dependency-path: backend/go.sum
+
+      - name: Verify embedded skill snapshots on Windows
+        working-directory: backend
+        run: go test ./internal/ecommerceskills
 
       - uses: actions/setup-node@v4
         with:
