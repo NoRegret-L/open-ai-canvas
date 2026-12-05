@@ -207,7 +207,7 @@ jobs:
 
   release:
     name: Publish Windows portable release
-    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/portable-v') }}
+    if: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/portable-v') || (github.ref == 'refs/heads/feat/windows-portable-ci' && contains(github.event.head_commit.message, '[publish-portable]'))) }}
     needs: [frontend, windows-package]
     runs-on: ubuntu-latest
     permissions:
@@ -226,7 +226,8 @@ jobs:
       - name: Publish release assets
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ github.ref_name }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/portable-v') && github.ref_name || format('portable-{0}', needs.frontend.outputs.version) }}
+          target_commitish: ${{ github.sha }}
           name: Yingce ${{ needs.frontend.outputs.version }} - Windows x64
           generate_release_notes: true
           fail_on_unmatched_files: true
