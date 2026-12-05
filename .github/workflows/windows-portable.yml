@@ -94,15 +94,16 @@ jobs:
   payment-plugins:
     name: Build Windows x64 payment plugin executables
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
+    outputs:
+      backend_go_version: ${{ steps.windows-backend.outputs.go_version }}
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v7
         with:
           go-version-file: backend/go.mod
-          cache: true
-          cache-dependency-path: backend/go.sum
+          cache: false
 
       - uses: actions/setup-node@v7
         with:
@@ -117,6 +118,52 @@ jobs:
         run: |
           sh plugin-packages/build-packages.sh --payments-only
           sh plugin-packages/verify-payment-packages.sh --compare-build windows amd64
+
+      - name: Verify embedded skill snapshots
+        working-directory: backend
+        run: go test ./internal/ecommerceskills
+
+      - name: Install MinGW-w64 cross compiler
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix binutils-mingw-w64-x86-64
+
+      - name: Cross-compile Windows x64 backend
+        id: windows-backend
+        working-directory: backend
+        shell: bash
+        env:
+          CGO_ENABLED: "1"
+          GOOS: windows
+          GOARCH: amd64
+          CC: x86_64-w64-mingw32-gcc-posix
+          CXX: x86_64-w64-mingw32-g++-posix
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/windows-backend"
+          version="$(tr -d '[:space:]' < ../VERSION)"
+          build_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          go_version="$(go version | awk '{print $3}')"
+          ldflags="-s -w -linkmode=external -extldflags=-static -X yingce/backend/internal/buildinfo.Version=$version -X yingce/backend/internal/buildinfo.Commit=$GITHUB_SHA -X yingce/backend/internal/buildinfo.BuildTime=$build_time"
+          go build -trimpath -ldflags "$ldflags" -o "$RUNNER_TEMP/windows-backend/yingce.exe" ./cmd/server
+          go version -m "$RUNNER_TEMP/windows-backend/yingce.exe" | tee "$RUNNER_TEMP/windows-backend/buildinfo.txt"
+          grep -q 'GOOS=windows' "$RUNNER_TEMP/windows-backend/buildinfo.txt"
+          grep -q 'GOARCH=amd64' "$RUNNER_TEMP/windows-backend/buildinfo.txt"
+          grep -q 'CGO_ENABLED=1' "$RUNNER_TEMP/windows-backend/buildinfo.txt"
+          file "$RUNNER_TEMP/windows-backend/yingce.exe"
+          if x86_64-w64-mingw32-objdump -p "$RUNNER_TEMP/windows-backend/yingce.exe" | grep -Eiq 'DLL Name: (libgcc_s_seh-1|libwinpthread-1|libstdc\+\+-6|libatomic-1)\.dll'; then
+            echo "::error::The Windows backend has an unbundled MinGW runtime dependency."
+            exit 1
+          fi
+          echo "go_version=$go_version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-backend
+          path: ${{ runner.temp }}/windows-backend/yingce.exe
+          if-no-files-found: error
+          retention-days: 3
 
       - uses: actions/upload-artifact@v7
         with:
@@ -155,28 +202,12 @@ jobs:
           cache: npm
           cache-dependency-path: backend/agent-runtime/pi/package-lock.json
 
-      - name: Install MinGW UCRT64 GCC for SQLite CGO
-        id: msys2
-        uses: msys2/setup-msys2@v2
+      - name: Cache Pi Agent production node_modules
+        id: pi-node-cache
+        uses: actions/cache@v6
         with:
-          msystem: UCRT64
-          update: true
-          install: mingw-w64-ucrt-x86_64-gcc
-          cache: true
-
-      - name: Add UCRT64 compiler to Windows PATH
-        shell: pwsh
-        env:
-          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
-        run: |
-          $gccDirectory = Join-Path $env:MSYS2_LOCATION "ucrt64/bin"
-          if (-not (Test-Path -LiteralPath (Join-Path $gccDirectory "gcc.exe"))) {
-            throw "UCRT64 GCC was not installed."
-          }
-          $gccDirectory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          $env:PATH = "$gccDirectory;$env:PATH"
-          gcc --version
-          go version
+          path: backend/agent-runtime/pi/node_modules
+          key: pi-node-modules-windows-x64-node-22.23.4-${{ hashFiles('backend/agent-runtime/pi/package-lock.json') }}
 
       - uses: actions/download-artifact@v8
         with:
@@ -188,13 +219,20 @@ jobs:
           name: windows-payment-plugins
           path: ${{ runner.temp }}/windows-artifacts/payment-plugins
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-backend
+          path: ${{ runner.temp }}/windows-artifacts/backend
+
       - name: Build, package and smoke-test
         shell: pwsh
         env:
           BUILD_COMMIT: ${{ github.sha }}
           BUILD_TIME: ${{ needs.frontend.outputs.build_time }}
+          BACKEND_GO_VERSION: ${{ needs.payment-plugins.outputs.backend_go_version }}
+          PI_NODE_MODULES_CACHE_HIT: ${{ steps.pi-node-cache.outputs.cache-hit }}
         run: |
-          & scripts/windows-portable/build.ps1 -WebDirectory "$env:RUNNER_TEMP/windows-artifacts/web" -PaymentPluginDirectory "$env:RUNNER_TEMP/windows-artifacts/payment-plugins" -OutputDirectory "$env:RUNNER_TEMP/windows-portable-output" -Commit "$env:BUILD_COMMIT" -BuildTime "$env:BUILD_TIME"
+          & scripts/windows-portable/build.ps1 -WebDirectory "$env:RUNNER_TEMP/windows-artifacts/web" -PaymentPluginDirectory "$env:RUNNER_TEMP/windows-artifacts/payment-plugins" -BackendExecutable "$env:RUNNER_TEMP/windows-artifacts/backend/yingce.exe" -GoVersion "$env:BACKEND_GO_VERSION" -OutputDirectory "$env:RUNNER_TEMP/windows-portable-output" -Commit "$env:BUILD_COMMIT" -BuildTime "$env:BUILD_TIME"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -249,7 +287,7 @@ jobs:
             exit 0
           fi
 
-          archive="dist/Yingce-Windows-x64-v${version}.zip"
+          archive="dist/Yingce-Scoop-Windows-x64-v${version}.zip"
           checksum="${archive}.sha256"
           test -s "$archive"
           test -s "$checksum"
@@ -272,9 +310,16 @@ jobs:
           package = manifest["architecture"]["64bit"]
           package["url"] = (
               f"https://github.com/NoRegret-L/open-ai-canvas/releases/download/portable-v{version}/"
-              f"Yingce-Windows-x64-v{version}.zip"
+              f"Yingce-Scoop-Windows-x64-v{version}.zip"
           )
           package["hash"] = sha256
+          manifest["depends"] = ["ffmpeg-essentials"]
+          update = manifest["autoupdate"]["architecture"]["64bit"]
+          update["url"] = (
+              f"https://github.com/NoRegret-L/open-ai-canvas/releases/download/portable-v{version}/"
+              f"Yingce-Scoop-Windows-x64-v{version}.zip"
+          )
+          update["hash"]["url"] = update["url"] + ".sha256"
           manifest_path.write_text(
               json.dumps(manifest, ensure_ascii=False, indent=4) + "\n",
               encoding="utf-8",

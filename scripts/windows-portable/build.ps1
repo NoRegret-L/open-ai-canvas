@@ -10,7 +10,11 @@ param(
 
     [string]$Commit = "unknown",
 
-    [string]$BuildTime = ""
+    [string]$BuildTime = "",
+
+    [string]$BackendExecutable = "",
+
+    [string]$GoVersion = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -78,50 +82,64 @@ function Copy-RequiredFile {
     Copy-Item -LiteralPath $Source -Destination $Destination -Force
 }
 
-# The application uses mattn/go-sqlite3 through GORM. Native Windows CGO
-# compilation is intentional; MinGW is supplied by the UCRT64 MSYS2 job step.
-$gcc = (Get-Command gcc -ErrorAction Stop).Source
 $backendOutput = Join-Path $bundleRoot "yingce.exe"
-$ldflags = "-s -w -linkmode=external -extldflags=-static -X yingce/backend/internal/buildinfo.Version=$version -X yingce/backend/internal/buildinfo.Commit=$Commit -X yingce/backend/internal/buildinfo.BuildTime=$BuildTime"
-$oldCgo = $env:CGO_ENABLED
-$oldCC = $env:CC
-$oldGoos = $env:GOOS
-$oldGoarch = $env:GOARCH
-try {
-    $env:CGO_ENABLED = "1"
-    $env:CC = $gcc
-    $env:GOOS = "windows"
-    $env:GOARCH = "amd64"
-    Push-Location (Join-Path $repoRoot "backend")
+if ([string]::IsNullOrWhiteSpace($BackendExecutable)) {
+    # The application uses mattn/go-sqlite3 through GORM. Native Windows CGO
+    # compilation is intentional; MinGW is supplied by the UCRT64 MSYS2 job step.
+    $gcc = (Get-Command gcc -ErrorAction Stop).Source
+    $backendOutput = Join-Path $bundleRoot "yingce.exe"
+    $ldflags = "-s -w -linkmode=external -extldflags=-static -X yingce/backend/internal/buildinfo.Version=$version -X yingce/backend/internal/buildinfo.Commit=$Commit -X yingce/backend/internal/buildinfo.BuildTime=$BuildTime"
+    $oldCgo = $env:CGO_ENABLED
+    $oldCC = $env:CC
+    $oldGoos = $env:GOOS
+    $oldGoarch = $env:GOARCH
     try {
-        & go build -trimpath -ldflags $ldflags -o $backendOutput ./cmd/server
-        if ($LASTEXITCODE -ne 0) {
-            throw "Windows backend build failed with exit code $LASTEXITCODE."
+        $env:CGO_ENABLED = "1"
+        $env:CC = $gcc
+        $env:GOOS = "windows"
+        $env:GOARCH = "amd64"
+        Push-Location (Join-Path $repoRoot "backend")
+        try {
+            & go build -trimpath -ldflags $ldflags -o $backendOutput ./cmd/server
+            if ($LASTEXITCODE -ne 0) {
+                throw "Windows backend build failed with exit code $LASTEXITCODE."
+            }
+        }
+        finally {
+            Pop-Location
         }
     }
     finally {
-        Pop-Location
+        $env:CGO_ENABLED = $oldCgo
+        $env:CC = $oldCC
+        $env:GOOS = $oldGoos
+        $env:GOARCH = $oldGoarch
+    }
+    
+    $buildInfo = (& go version -m $backendOutput | Out-String)
+    if ($buildInfo -notmatch "GOOS=windows" -or $buildInfo -notmatch "GOARCH=amd64" -or $buildInfo -notmatch "CGO_ENABLED=1") {
+        throw "The backend binary does not report windows/amd64 with CGO_ENABLED=1."
+    }
+    $objdump = (Get-Command objdump -ErrorAction Stop).Source
+    $runtimeDlls = @(& $objdump -p $backendOutput | Select-String "DLL Name:" | ForEach-Object {
+        ($_ -split ":", 2)[1].Trim().ToLowerInvariant()
+    } | Where-Object {
+        $_ -in @("libgcc_s_seh-1.dll", "libwinpthread-1.dll", "libstdc++-6.dll", "libatomic-1.dll")
+    })
+    if ($runtimeDlls.Count -gt 0) {
+        throw "The backend still depends on MinGW runtime DLLs that are not bundled: $($runtimeDlls -join ', ')."
+    }
+    
+    
+    if ([string]::IsNullOrWhiteSpace($GoVersion)) {
+        $GoVersion = (& go version).Trim()
     }
 }
-finally {
-    $env:CGO_ENABLED = $oldCgo
-    $env:CC = $oldCC
-    $env:GOOS = $oldGoos
-    $env:GOARCH = $oldGoarch
-}
-
-$buildInfo = (& go version -m $backendOutput | Out-String)
-if ($buildInfo -notmatch "GOOS=windows" -or $buildInfo -notmatch "GOARCH=amd64" -or $buildInfo -notmatch "CGO_ENABLED=1") {
-    throw "The backend binary does not report windows/amd64 with CGO_ENABLED=1."
-}
-$objdump = (Get-Command objdump -ErrorAction Stop).Source
-$runtimeDlls = @(& $objdump -p $backendOutput | Select-String "DLL Name:" | ForEach-Object {
-    ($_ -split ":", 2)[1].Trim().ToLowerInvariant()
-} | Where-Object {
-    $_ -in @("libgcc_s_seh-1.dll", "libwinpthread-1.dll", "libstdc++-6.dll", "libatomic-1.dll")
-})
-if ($runtimeDlls.Count -gt 0) {
-    throw "The backend still depends on MinGW runtime DLLs that are not bundled: $($runtimeDlls -join ', ')."
+else {
+    Copy-RequiredFile $BackendExecutable $backendOutput
+    if ([string]::IsNullOrWhiteSpace($GoVersion)) {
+        $GoVersion = "cross-compiled Windows backend"
+    }
 }
 
 # Build Pi Agent dependencies on Windows so npm selects target-OS optional packages.
@@ -130,9 +148,15 @@ $piDestination = Join-Path $bundleRoot "runtime/pi"
 New-Item -ItemType Directory -Force -Path $piDestination | Out-Null
 Push-Location $piSource
 try {
-    & npm ci --omit=dev --ignore-scripts
-    if ($LASTEXITCODE -ne 0) {
-        throw "npm ci for the Pi Agent runtime failed with exit code $LASTEXITCODE."
+    $cachedModules = ($env:PI_NODE_MODULES_CACHE_HIT -eq "true") -and (Test-Path -LiteralPath (Join-Path $piSource "node_modules/.package-lock.json"))
+    if ($cachedModules) {
+        Write-Host "Using the exact-lockfile Windows Pi Agent node_modules cache."
+    }
+    else {
+        & npm ci --omit=dev --ignore-scripts
+        if ($LASTEXITCODE -ne 0) {
+            throw "npm ci for the Pi Agent runtime failed with exit code $LASTEXITCODE."
+        }
     }
 }
 finally {
@@ -198,7 +222,8 @@ if (-not (Test-Path -LiteralPath (Join-Path $nodeSource "node.exe"))) {
     throw "The Node.js archive did not contain the expected Windows x64 runtime."
 }
 New-Item -ItemType Directory -Force -Path $nodeDestination | Out-Null
-Copy-Item -Path (Join-Path $nodeSource "*") -Destination $nodeDestination -Recurse -Force
+Copy-RequiredFile (Join-Path $nodeSource "node.exe") (Join-Path $nodeDestination "node.exe")
+Copy-RequiredFile (Join-Path $nodeSource "LICENSE") (Join-Path $nodeDestination "LICENSE")
 
 $caddyFile = Get-ChildItem -LiteralPath $caddyExtract -Filter "caddy.exe" -File -Recurse | Select-Object -First 1
 if (-not $caddyFile) {
@@ -255,10 +280,12 @@ $manifest = [ordered]@{
     commit = $Commit
     buildTime = $BuildTime
     target = "windows/amd64"
-    go = (& go version).Trim()
+    go = $GoVersion
     node = $versions.node.version
     caddy = $versions.caddy.version
     ffmpeg = $versions.ffmpeg.version
+    ffmpegBundled = $true
+    ffmpegProvider = "bundled"
     nodeSha256 = $versions.node.sha256
     caddySha256 = $versions.caddy.sha256
     ffmpegSha256 = $versions.ffmpeg.sha256
@@ -335,3 +362,63 @@ $checksumPath = "$archivePath.sha256"
 
 Write-Host "Portable package: $archivePath"
 Write-Host "SHA-256: $archiveHash"
+
+$scoopArchiveName = "Yingce-Scoop-Windows-x64-$version.zip"
+$scoopArchivePath = Join-Path $OutputDirectory $scoopArchiveName
+$scoopFfmpegBackup = Join-Path $tempRoot "ffmpeg-scoop-dependency"
+$scoopSmokeData = Join-Path $OutputDirectory "scoop-smoke-data"
+$originalPath = $env:PATH
+$scoopSmokeSucceeded = $false
+try {
+    if (Test-Path -LiteralPath $scoopFfmpegBackup) {
+        Remove-Item -LiteralPath $scoopFfmpegBackup -Recurse -Force
+    }
+    Move-Item -LiteralPath $ffmpegDestination -Destination $scoopFfmpegBackup
+    $env:PATH = "$ffmpegSource;$originalPath"
+
+    $manifest.ffmpegBundled = $false
+    $manifest.ffmpegProvider = "Scoop dependency: ffmpeg-essentials"
+    $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $bundleRoot "build-manifest.json") -Encoding UTF8
+
+    # Exercise the Scoop layout without a local FFmpeg directory. CI supplies the same
+    # pinned FFmpeg binaries through PATH; Scoop supplies them through its shims.
+    & (Join-Path $bundleRoot "start.ps1") -NoBrowser -TimeoutSeconds 240 -DataDirectory $scoopSmokeData
+    $scoopUiResponse = Invoke-WebRequest -Uri "http://127.0.0.1:3000/" -UseBasicParsing -TimeoutSec 10
+    if ($scoopUiResponse.StatusCode -ne 200 -or $scoopUiResponse.Content -notmatch "<html") {
+        throw "The Scoop-layout frontend did not return index.html."
+    }
+    $scoopHealthResponse = Invoke-WebRequest -Uri "http://127.0.0.1:3000/api/health/ready" -UseBasicParsing -TimeoutSec 10
+    if ($scoopHealthResponse.StatusCode -ne 200) {
+        throw "The Scoop-layout backend health endpoint did not return HTTP 200."
+    }
+    $scoopSmokeSucceeded = $true
+    & (Join-Path $bundleRoot "stop.ps1") -DataDirectory $scoopSmokeData
+
+    if (Test-Path -LiteralPath $scoopArchivePath) {
+        Remove-Item -LiteralPath $scoopArchivePath -Force
+    }
+    Compress-Archive -LiteralPath $bundleRoot -DestinationPath $scoopArchivePath -CompressionLevel Optimal -Force
+    $scoopHash = (Get-FileHash -LiteralPath $scoopArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$scoopHash  $scoopArchiveName" | Set-Content -LiteralPath "$scoopArchivePath.sha256" -Encoding ASCII
+}
+finally {
+    if (Test-Path -LiteralPath $scoopSmokeData) {
+        & (Join-Path $bundleRoot "stop.ps1") -DataDirectory $scoopSmokeData
+    }
+    if (Test-Path -LiteralPath $scoopFfmpegBackup) {
+        Move-Item -LiteralPath $scoopFfmpegBackup -Destination $ffmpegDestination
+    }
+    $env:PATH = $originalPath
+    $manifest.ffmpegBundled = $true
+    $manifest.ffmpegProvider = "bundled"
+    $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $bundleRoot "build-manifest.json") -Encoding UTF8
+    if ($scoopSmokeSucceeded) {
+        Remove-Item -LiteralPath $scoopSmokeData -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    else {
+        Write-Host "Scoop-layout smoke-test logs were preserved at $scoopSmokeData"
+    }
+}
+
+Write-Host "Scoop package: $scoopArchivePath"
+Write-Host "SHA-256: $scoopHash"

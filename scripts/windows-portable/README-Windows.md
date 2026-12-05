@@ -18,7 +18,7 @@ yingce-stop     # Stop Yingce
 scoop update yingce
 ```
 
-No separate bucket repository is required. Scoop re-reads the manifest URL when updating. The manifest stops a running instance before an update or uninstall. User data remains under `%LOCALAPPDATA%/Yingce/data`, including after `scoop uninstall yingce`.
+No separate bucket repository is required. Scoop automatically installs the `ffmpeg-essentials` dependency from the default Scoop Main bucket; this keeps FFmpeg out of the Yingce application archive. Scoop re-reads the manifest URL when updating. The manifest stops a running instance before an update or uninstall. User data remains under `%LOCALAPPDATA%/Yingce/data`, including after `scoop uninstall yingce`.
 ## Start
 
 1. Extract the ZIP to a writable folder.
@@ -46,7 +46,7 @@ Updating or replacing the extracted program folder does not delete this data. To
 - Production Vite frontend and matching offline inspiration content
 - Node.js runtime and Pi Agent dependencies
 - Caddy local web server and API reverse proxy
-- FFmpeg and FFprobe
+- FFmpeg and FFprobe (bundled in the standalone ZIP; installed as a Scoop dependency for Scoop users)
 - Official protocol plugin packages, including Windows x64 payment providers
 
 ## Network and security
@@ -57,7 +57,7 @@ The default local setup uses SQLite and does not start PostgreSQL, Redis, or a s
 
 ## Updating
 
-Download and extract the newer portable release, then keep using the existing %LOCALAPPDATA%/Yingce/data directory. Back up that directory before major upgrades.
+For Scoop installations, run `scoop update yingce`; Scoop manages the application and FFmpeg dependency separately. For the standalone ZIP, download and extract the newer full portable release, then keep using the existing %LOCALAPPDATA%/Yingce/data directory. Back up that directory before major upgrades.
 
 This portable package does not include the Docker Host Updater or automatic container updates.
 

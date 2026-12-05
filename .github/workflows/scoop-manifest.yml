@@ -38,8 +38,12 @@ jobs:
 
           package = manifest["architecture"]["64bit"]
           release_base = f"https://github.com/NoRegret-L/open-ai-canvas/releases/download/portable-v{version}/"
-          expected_zip = release_base + f"Yingce-Windows-x64-v{version}.zip"
+          slim_scoop = manifest.get("depends") == ["ffmpeg-essentials"]
+          archive_name = f"Yingce-Scoop-Windows-x64-v{version}.zip" if slim_scoop else f"Yingce-Windows-x64-v{version}.zip"
+          expected_zip = release_base + archive_name
           assert package["url"] == expected_zip, package["url"]
+          if slim_scoop:
+              assert manifest["depends"] == ["ffmpeg-essentials"]
           assert re.fullmatch(r"[a-fA-F0-9]{64}", package["hash"]), "Invalid SHA-256"
           assert package["extract_dir"] == "Yingce"
 
@@ -49,7 +53,8 @@ jobs:
           assert manifest["checkver"]["github"] == "https://github.com/NoRegret-L/open-ai-canvas"
 
           update = manifest["autoupdate"]["architecture"]["64bit"]
-          assert update["url"] == "https://github.com/NoRegret-L/open-ai-canvas/releases/download/portable-v$version/Yingce-Windows-x64-v$version.zip"
+          update_archive = "Yingce-Scoop-Windows-x64-v$version.zip" if slim_scoop else "Yingce-Windows-x64-v$version.zip"
+          assert update["url"] == "https://github.com/NoRegret-L/open-ai-canvas/releases/download/portable-v$version/" + update_archive
           assert update["hash"]["url"] == update["url"] + ".sha256"
           assert update["hash"]["regex"] == "^([a-fA-F0-9]{64})"
 

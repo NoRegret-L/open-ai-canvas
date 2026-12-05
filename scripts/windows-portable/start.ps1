@@ -78,14 +78,25 @@ $requiredFiles = @(
     (Join-Path $nodeDirectory "node.exe"),
     (Join-Path $piRuntimeDirectory "agent-runtime.mjs"),
     (Join-Path $piRuntimeDirectory "node_modules"),
-    (Join-Path $pluginDirectory "official-payment-wechat-native.yingce-plugin"),
-    (Join-Path $ffmpegDirectory "ffmpeg.exe"),
-    (Join-Path $ffmpegDirectory "ffprobe.exe")
+    (Join-Path $pluginDirectory "official-payment-wechat-native.yingce-plugin")
 )
 foreach ($required in $requiredFiles) {
     if (-not (Test-Path -LiteralPath $required)) {
         throw "Portable package is incomplete. Missing: $required"
     }
+}
+
+$ffmpegExe = Join-Path $ffmpegDirectory "ffmpeg.exe"
+$ffprobeExe = Join-Path $ffmpegDirectory "ffprobe.exe"
+if (-not (Test-Path -LiteralPath $ffmpegExe -PathType Leaf) -or -not (Test-Path -LiteralPath $ffprobeExe -PathType Leaf)) {
+    $ffmpegCommand = Get-Command "ffmpeg.exe" -ErrorAction SilentlyContinue
+    $ffprobeCommand = Get-Command "ffprobe.exe" -ErrorAction SilentlyContinue
+    if (-not $ffmpegCommand -or -not $ffprobeCommand) {
+        throw "FFmpeg and FFprobe are missing. For Scoop installs, install the ffmpeg-essentials dependency; the standalone portable ZIP bundles both."
+    }
+    $ffmpegExe = $ffmpegCommand.Source
+    $ffprobeExe = $ffprobeCommand.Source
+    $ffmpegDirectory = Split-Path -Parent $ffmpegExe
 }
 if (-not (Test-Path -LiteralPath (Join-Path $inspirationDirectory "inspirations/manifest.json"))) {
     throw "Offline inspiration content is missing from the portable package."
@@ -132,7 +143,7 @@ $env:YINGCE_AGENT_URL = ""
 $env:CANVAS_UPDATER_TOKEN = ""
 $env:CANVAS_PI_RUNTIME_DIR = $piRuntimeDirectory
 $env:CANVAS_OFFICIAL_PLUGIN_DIR = $pluginDirectory
-$env:CANVAS_FFMPEG_PATH = Join-Path $ffmpegDirectory "ffmpeg.exe"
+$env:CANVAS_FFMPEG_PATH = $ffmpegExe
 $env:CANVAS_WEB_DIR = $webDirectory.Replace([char]92, [char]47)
 $env:CANVAS_INSPIRATION_DIR = $inspirationDirectory.Replace([char]92, [char]47)
 $env:CANVAS_LOG_DIR = $logsDirectory.Replace([char]92, [char]47)
