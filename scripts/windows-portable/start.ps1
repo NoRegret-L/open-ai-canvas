@@ -29,6 +29,14 @@ $piRuntimeDirectory = Join-Path $bundleRoot "runtime/pi"
 $pluginDirectory = Join-Path $bundleRoot "plugin-packages"
 $ffmpegDirectory = Join-Path $bundleRoot "ffmpeg"
 
+function Show-LogTail {
+    param([string]$Path)
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+        Write-Host "----- $Path -----"
+        Get-Content -LiteralPath $Path -Tail 120 | ForEach-Object { Write-Host $_ }
+    }
+}
+
 function Test-PortListening {
     param([int]$Port)
     $client = New-Object System.Net.Sockets.TcpClient
@@ -141,7 +149,10 @@ try {
 
     $backendReady = $false
     for ($elapsed = 0; $elapsed -lt $TimeoutSeconds; $elapsed += 2) {
+        $backendProcess.Refresh()
         if ($backendProcess.HasExited) {
+            Show-LogTail (Join-Path $logsDirectory "backend.stderr.log")
+            Show-LogTail (Join-Path $logsDirectory "backend.stdout.log")
             throw "Backend exited during startup. Inspect $logsDirectory/backend.stderr.log."
         }
         if (Test-HttpReady "http://127.0.0.1:8080/api/health/ready") {
@@ -151,6 +162,8 @@ try {
         Start-Sleep -Seconds 2
     }
     if (-not $backendReady) {
+        Show-LogTail (Join-Path $logsDirectory "backend.stderr.log")
+        Show-LogTail (Join-Path $logsDirectory "backend.stdout.log")
         throw "Backend did not become ready within $TimeoutSeconds seconds. Inspect logs in $logsDirectory."
     }
 
@@ -159,7 +172,10 @@ try {
 
     $frontendReady = $false
     for ($elapsed = 0; $elapsed -lt 30; $elapsed += 1) {
+        $caddyProcess.Refresh()
         if ($caddyProcess.HasExited) {
+            Show-LogTail (Join-Path $logsDirectory "caddy.stderr.log")
+            Show-LogTail (Join-Path $logsDirectory "caddy.stdout.log")
             throw "Caddy exited during startup. Inspect $logsDirectory/caddy.stderr.log."
         }
         if (Test-HttpReady "http://127.0.0.1:3000/") {
@@ -169,6 +185,8 @@ try {
         Start-Sleep -Seconds 1
     }
     if (-not $frontendReady) {
+        Show-LogTail (Join-Path $logsDirectory "caddy.stderr.log")
+        Show-LogTail (Join-Path $logsDirectory "caddy.stdout.log")
         throw "The local web server did not become ready. Inspect $logsDirectory/caddy.stderr.log."
     }
 

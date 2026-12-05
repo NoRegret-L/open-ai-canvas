@@ -300,6 +300,7 @@ if ($LASTEXITCODE -ne 0) {
 # Exercise the real portable startup path: SQLite, Agent discovery, FFmpeg,
 # static frontend serving, and the backend health endpoint.
 $smokeData = Join-Path $OutputDirectory "smoke-data"
+$smokeSucceeded = $false
 try {
     & (Join-Path $bundleRoot "start.ps1") -NoBrowser -TimeoutSeconds 240 -DataDirectory $smokeData
     $uiResponse = Invoke-WebRequest -Uri "http://127.0.0.1:3000/" -UseBasicParsing -TimeoutSec 10
@@ -310,10 +311,16 @@ try {
     if ($healthResponse.StatusCode -ne 200) {
         throw "The packaged backend health endpoint did not return HTTP 200."
     }
+    $smokeSucceeded = $true
 }
 finally {
     & (Join-Path $bundleRoot "stop.ps1") -DataDirectory $smokeData
-    Remove-Item -LiteralPath $smokeData -Recurse -Force -ErrorAction SilentlyContinue
+    if ($smokeSucceeded) {
+        Remove-Item -LiteralPath $smokeData -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    else {
+        Write-Host "Smoke-test logs were preserved at $smokeData"
+    }
 }
 
 $archiveName = "Yingce-Windows-x64-$version.zip"
