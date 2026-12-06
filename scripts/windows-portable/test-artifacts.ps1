@@ -81,6 +81,25 @@ function Get-ScoopPrefix {
     return $path
 }
 
+function Assert-ShortcutNames {
+    param([Parameter(Mandatory)][object]$Manifest)
+
+    $shortcutProperty = $Manifest.PSObject.Properties["shortcuts"]
+    if (-not $shortcutProperty) {
+        return
+    }
+
+    foreach ($shortcut in $shortcutProperty.Value) {
+        if ($shortcut.Count -lt 2) {
+            throw "Each Scoop shortcut must contain a target and a display name."
+        }
+        $shortcutName = [string]$shortcut[1]
+        if ($shortcutName -match "[^\x00-\x7F]") {
+            throw "Scoop Start Menu shortcut names must be ASCII because Scoop's WScript.Shell shortcut writer cannot reliably save Unicode names in Windows CI: $shortcutName"
+        }
+    }
+}
+
 function Assert-AppPayload {
     param(
         [Parameter(Mandatory)][string]$AppDirectory,
@@ -237,6 +256,7 @@ Install-Scoop
 if (-not [string]::IsNullOrWhiteSpace($ManifestUrl)) {
     $manifestPath = Join-Path $repoRoot "bucket/yingce.json"
     $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    Assert-ShortcutNames -Manifest $manifest
     if (@($manifest.depends) -notcontains "ffmpeg-essentials") {
         throw "Published Scoop manifest does not declare ffmpeg-essentials."
     }
@@ -295,6 +315,7 @@ try {
 
     $version = (Get-Content -LiteralPath (Join-Path $repoRoot "VERSION") -Raw).Trim().TrimStart("v")
     $scoopManifest = Get-Content -LiteralPath (Join-Path $repoRoot "bucket/yingce.json") -Raw | ConvertFrom-Json
+    Assert-ShortcutNames -Manifest $scoopManifest
     $packageUrl = "http://127.0.0.1:8765/$($scoopZip.Name)"
     $scoopManifest.version = $version
     $scoopHash = (Get-FileHash -LiteralPath $scoopZip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
