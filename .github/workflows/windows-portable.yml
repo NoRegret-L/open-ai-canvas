@@ -269,7 +269,7 @@ jobs:
           BUILD_TIME: ${{ needs.frontend.outputs.build_time }}
           BACKEND_GO_VERSION: ${{ needs.windows-backend.outputs.backend_go_version }}
           PI_NODE_MODULES_CACHE_HIT: ${{ steps.pi-node-cache.outputs.cache-hit }}
-          CREATE_FULL_PORTABLE: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/portable-v') || (github.event_name == 'push' && github.ref == 'refs/heads/feat/windows-portable-ci' && contains(github.event.head_commit.message, '[publish-portable]')) }}
+          CREATE_FULL_PORTABLE: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/portable-v') || (github.event_name == 'push' && github.ref == 'refs/heads/feat/windows-portable-ci' && (contains(github.event.head_commit.message, '[publish-portable]') || contains(github.event.head_commit.message, '[test-portable]'))) }}
         run: |
           $createFullPortable = $env:CREATE_FULL_PORTABLE -eq "true"
           & scripts/windows-portable/build.ps1 -WebDirectory "$env:RUNNER_TEMP/windows-artifacts/web" -PaymentPluginDirectory "$env:RUNNER_TEMP/windows-artifacts/payment-plugins" -BackendExecutable "$env:RUNNER_TEMP/windows-artifacts/backend/yingce.exe" -GoVersion "$env:BACKEND_GO_VERSION" -CreateFullPortable:$createFullPortable -OutputDirectory "$env:RUNNER_TEMP/windows-portable-output" -Commit "$env:BUILD_COMMIT" -BuildTime "$env:BUILD_TIME"
@@ -285,7 +285,7 @@ jobs:
           retention-days: 7
 
       - name: Upload standalone portable package
-        if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/portable-v') || (github.event_name == 'push' && github.ref == 'refs/heads/feat/windows-portable-ci' && contains(github.event.head_commit.message, '[publish-portable]')) }}
+        if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/portable-v') || (github.event_name == 'push' && github.ref == 'refs/heads/feat/windows-portable-ci' && (contains(github.event.head_commit.message, '[publish-portable]') || contains(github.event.head_commit.message, '[test-portable]'))) }}
         uses: actions/upload-artifact@v7
         with:
           name: windows-portable-full-${{ needs.frontend.outputs.version }}
@@ -295,10 +295,42 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  scoop-install-test:
+    name: Clean Scoop install and portable ZIP regression
+    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/portable-v') || (github.event_name == 'push' && github.ref == 'refs/heads/feat/windows-portable-ci' && (contains(github.event.head_commit.message, '[test-portable]') || contains(github.event.head_commit.message, '[publish-portable]'))) }}
+    runs-on: windows-latest
+    needs: [windows-package]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read package version
+        id: meta
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          if ([string]::IsNullOrWhiteSpace($version)) { throw "VERSION is empty." }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-scoop-${{ steps.meta.outputs.version }}
+          path: ${{ runner.temp }}/windows-artifacts/scoop
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-portable-full-${{ steps.meta.outputs.version }}
+          path: ${{ runner.temp }}/windows-artifacts/portable-full
+
+      - name: Test clean Scoop install and standalone ZIP
+        shell: pwsh
+        run: |
+          & scripts/windows-portable/test-artifacts.ps1 -ScoopArtifactDirectory "$env:RUNNER_TEMP/windows-artifacts/scoop" -PortableArtifactDirectory "$env:RUNNER_TEMP/windows-artifacts/portable-full"
+
   release:
     name: Publish Windows portable release
-    if: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/portable-v') || (github.ref == 'refs/heads/feat/windows-portable-ci' && contains(github.event.head_commit.message, '[publish-portable]'))) }}
-    needs: [frontend, windows-package]
+    if: ${{ always() && needs.scoop-install-test.result == 'success' && github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/portable-v') || (github.ref == 'refs/heads/feat/windows-portable-ci' && contains(github.event.head_commit.message, '[publish-portable]'))) }}
+    needs: [frontend, windows-package, scoop-install-test]
     runs-on: ubuntu-latest
     permissions:
       contents: write

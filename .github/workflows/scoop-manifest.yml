@@ -20,14 +20,18 @@ jobs:
     name: Validate Scoop manifest
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      slim_scoop: ${{ steps.manifest.outputs.slim_scoop }}
     steps:
       - uses: actions/checkout@v7
 
       - name: Validate Scoop manifest contract
+        id: manifest
         shell: bash
         run: |
           python3 - <<'PY'
           import json
+          import os
           import re
           from pathlib import Path
 
@@ -61,4 +65,22 @@ jobs:
           for target in ("start.ps1", "stop.ps1", "start.bat"):
               assert (Path("scripts/windows-portable") / target).is_file(), target
           print(f"Scoop manifest is valid for Yingce {version}.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"slim_scoop={'true' if slim_scoop else 'false'}\n")
           PY
+
+  install-test:
+    name: Install published Scoop package on clean Windows
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/windows-portable-ci' && needs.validate.outputs.slim_scoop == 'true' }}
+    runs-on: windows-latest
+    needs: [validate]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install and test published Scoop manifest
+        shell: pwsh
+        env:
+          MANIFEST_URL: https://raw.githubusercontent.com/NoRegret-L/open-ai-canvas/${{ github.sha }}/bucket/yingce.json
+        run: |
+          & scripts/windows-portable/test-artifacts.ps1 -ManifestUrl $env:MANIFEST_URL
