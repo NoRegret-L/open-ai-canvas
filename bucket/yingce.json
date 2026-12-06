@@ -23,7 +23,7 @@
     "shortcuts": [
         [
             "start.bat",
-            "影策"
+            "Yingce"
         ]
     ],
     "pre_uninstall": "$stop = Join-Path (Split-Path $dir -Parent) 'current\\stop.ps1'; if (-not (Test-Path -LiteralPath $stop -PathType Leaf)) { $stop = Join-Path $dir 'stop.ps1' }; if (Test-Path -LiteralPath $stop -PathType Leaf) { & $stop }",
