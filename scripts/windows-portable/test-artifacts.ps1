@@ -146,7 +146,7 @@ function Invoke-VideoSmoke {
         }
     }
 
-    $videoPath = Join-Path $runnerTemp "$Label-ffmpeg-smoke.mp4"
+    $videoPath = Join-Path $runnerTemp "$($Label)-ffmpeg-smoke.mp4"
     Remove-Item -LiteralPath $videoPath -Force -ErrorAction SilentlyContinue
     & $FfmpegPath -hide_banner -loglevel error -f lavfi -i "color=c=black:s=64x64:d=1" -frames:v 10 -c:v mpeg4 -pix_fmt yuv420p -y $videoPath
     if (-not $?) {
@@ -163,7 +163,7 @@ function Invoke-VideoSmoke {
         throw "FFmpeg video round-trip validation failed for $Label."
     }
 
-    Write-Host "Video processing passed for $Label: $($streams[0].codec_name), 64x64."
+    Write-Host "Video processing passed for $($Label): $($streams[0].codec_name), 64x64."
 }
 
 function Invoke-AppStartupSmoke {
@@ -227,7 +227,7 @@ function Test-InstalledScoopApp {
 
     $appDirectory = Get-ScoopPrefix $AppName
     Assert-AppPayload -AppDirectory $appDirectory -FfmpegBundled:$false
-    Invoke-VideoSmoke -FfmpegPath $ffmpegPath -FfprobePath $ffprobePath -Label "$Label-scoop"
+    Invoke-VideoSmoke -FfmpegPath $ffmpegPath -FfprobePath $ffprobePath -Label "$($Label)-scoop"
     Invoke-AppStartupSmoke -AppDirectory $appDirectory -DataDirectory $DataDirectory -Label "$Label Scoop layout"
     return $appDirectory
 }
@@ -269,6 +269,7 @@ $portableZip = Get-VerifiedZip -Directory $PortableArtifactDirectory -Pattern "Y
 $serverDirectory = Join-Path $runnerTemp "yingce-scoop-artifact-http"
 New-Item -ItemType Directory -Force -Path $serverDirectory | Out-Null
 Copy-Item -LiteralPath $scoopZip.FullName -Destination (Join-Path $serverDirectory $scoopZip.Name) -Force
+Copy-Item -LiteralPath "$($scoopZip.FullName).sha256" -Destination (Join-Path $serverDirectory "$($scoopZip.Name).sha256") -Force
 $pythonPath = (Get-Command "python.exe" -ErrorAction Stop).Source
 $server = $null
 
@@ -303,31 +304,12 @@ try {
     $scoopManifest.autoupdate.architecture.'64bit'.url = $packageUrl
     $scoopManifest.autoupdate.architecture.'64bit'.hash.url = "$packageUrl.sha256"
 
-    $bucketRoot = Join-Path $runnerTemp "yingce-scoop-ci-bucket"
-    $bucketDirectory = Join-Path $bucketRoot "bucket"
-    New-Item -ItemType Directory -Force -Path $bucketDirectory | Out-Null
-    $testManifestPath = Join-Path $bucketDirectory "yingce-ci-test.json"
+    $testManifestPath = Join-Path $runnerTemp "yingce-ci-test.json"
     $scoopManifest | ConvertTo-Json -Depth 50 | Set-Content -LiteralPath $testManifestPath -Encoding UTF8
 
-    & git -C $bucketRoot init --quiet
+    & scoop install $testManifestPath
     if (-not $?) {
-        throw "Could not initialize the temporary Scoop bucket."
-    }
-    & git -C $bucketRoot config user.name "Yingce CI"
-    & git -C $bucketRoot config user.email "ci@users.noreply.github.com"
-    & git -C $bucketRoot add bucket/yingce-ci-test.json
-    & git -C $bucketRoot commit --quiet -m "Add temporary Yingce test manifest"
-    if (-not $?) {
-        throw "Could not commit the temporary Scoop test manifest."
-    }
-
-    & scoop bucket add ci-local $bucketRoot
-    if (-not $?) {
-        throw "Could not add the temporary local Scoop bucket."
-    }
-    & scoop install ci-local/yingce-ci-test
-    if (-not $?) {
-        throw "Scoop could not install the current Scoop artifact."
+        throw "Scoop could not install the current Scoop artifact from the temporary manifest."
     }
 
     $scoopDataDirectory = Join-Path $runnerTemp "yingce-artifact-scoop-data"
